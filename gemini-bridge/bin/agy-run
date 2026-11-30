@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""agy-run: call Google's Antigravity CLI (agy) headless from Claude Code.
+
+Usage:
+  agy-run <role> [--tier default|deep|cheap] [--model SLUG] [--files a,b,...]
+                 [--timeout 10m] [--raw]
+  The task text is read from stdin.
+
+Roles:
+  ask          Answer a question. Read-only.
+  review       Review code / a diff. Read-only.
+  plan-review  Stress-test a plan. Read-only.
+  do           Make changes. Only inside a linked git worktree (never the main checkout).
+
+Read-only roles run in the current folder with per-call deny rules: Gemini can read
+files but every write, edit and shell command is denied. Files passed with --files
+(and the stdin text) are packed into a temp TASK.md that Gemini reads, so large
+contexts do not hit the argv limit.
+
+Exit codes: 0 ok; 1 agy error / non-SUCCESS status; 2 usage or guard refusal;
+3 SUCCESS but Gemini was denied actions it tried (for read-only roles that is a
+warning, printed on stderr; the answer is still on stdout).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HOME = Path.home()
+STATE = HOME / ".claude" / "gemini-bridge"
+CONFIG = STATE / "config.json"
+MODELS_CACHE = STATE / "models.txt"
+RUNS = STATE / "runs.jsonl"
+MODELS_TTL = 6 * 3600
+
+DEFAULT_CONFIG = {
+    # First slug the account can use wins. Edit ~/.claude/gemini-bridge/config.json to change.
+    "tiers": {
+        "default": ["gemini-4-neon-high", "gemini-4-argon-high", "gemini-4-hydrogen-high", "gemini-3.8-flash-high"],
+        "deep": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-hydrogen-xhigh"],
+        "cheap": ["gemini-4-hydrogen-low", "gemini-3.8-flash-low", "gemini-4-hydrogen-medium"],
+    },
+    # Path substrings that are refused unless --allow-sensitive. Empty by Taher's choice (2026-11-30).
+    "blocked_paths": [],
+    "timeout": "10m",
+    "max_pack_bytes": 3_000_000,
+}
+
+READ_ONLY_SETTINGS = {
+    "permissions": {"deny": ["write_file(*)", "edit_file(*)", "command(*)"]}
+}
+
+ROLE_PREAMBLE = {
+    "ask": "You are a second model consulted by Claude (another AI). Answer the question in TASK.md. "
+           "Be concrete, cite file paths and line numbers where relevant, and say plainly when you are unsure.",
+    "review": "You are an independent code reviewer consulted by Claude (another AI). Review what TASK.md describes. "
+              "Report only real problems: bugs, wrong logic, data loss, security, broken edge cases, and claims the code "
+              "does not support. For each finding give: severity (high/medium/low), file:line, what is wrong, a concrete "
+              "failing scenario, and the fix. No style nits unless asked. If you find nothing serious, say so.",
+    "plan-review": "You are a skeptical senior reviewer consulted by Claude (another AI). Stress-test the plan in TASK.md. "
+                   "Find wrong assumptions, missing steps, risks, cheaper or simpler alternatives, and things that will not "
+                   "work as described. Rank points by importance. Be direct; do not praise.",
+    "do": "You are a coding agent working for Claude (another AI) in an isolated git worktree. Do the task in TASK.md. "
+          "Keep changes minimal and focused. Do not commit. When done, list every file you changed and why, and any "
+          "command you could not run.",
+}
+
+
+def die(msg, code=2):
+    print(f"agy-run: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def load_config():
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    if CONFIG.exists():
+        try:
+            user = json.loads(CONFIG.read_text())
+            for k, v in user.items():
+                if k == "tiers" and isinstance(v, dict):
+                    cfg["tiers"].update(v)
+                else:
+                    cfg[k] = v
+        except Exception as e:  # noqa: BLE001
+            print(f"agy-run: ignoring bad config {CONFIG}: {e}", file=sys.stderr)
+    return cfg
+
+
+def find_agy():
+    p = shutil.which("agy") or str(HOME / ".local" / "bin" / "agy")
+    if not os.access(p, os.X_OK):
+        die("agy not found. Install: curl -fsSL https://antigravity.google/cli/install.sh | bash")
+    return p
+
+
+def available_models(agy):
+    fresh = MODELS_CACHE.exists() and time.time() - MODELS_CACHE.stat().st_mtime < MODELS_TTL
+    if not fresh:
+        try:
+            out = subprocess.run([agy, "models"], capture_output=True, text=True, timeout=60).stdout
+            slugs = [ln.split("\t")[0].strip() for ln in out.splitlines() if "\t" in ln]
+            if slugs:
+                STATE.mkdir(parents=True, exist_ok=True)
+                MODELS_CACHE.write_text("\n".join(slugs) + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+    if MODELS_CACHE.exists():
+        return [s for s in MODELS_CACHE.read_text().split() if s]
+    return []
+
+
+def pick_model(agy, cfg, tier, explicit):
+    avail = available_models(agy)
+    if explicit:
+        if avail and explicit not in avail:
+            die(f"model {explicit} is not available on this account. Available: {', '.join(avail)}")
+        return explicit, None
+    prefs = cfg["tiers"].get(tier) or die(f"unknown tier {tier}")
+    for i, slug in enumerate(prefs):
+        if not avail or slug in avail:
+            note = None if i == 0 else f"preferred {prefs[0]} not available on this account; using {slug}"
+            return slug, note
+    die(f"none of the {tier} tier models are available. Available: {', '.join(avail)}")
+
+
+def git(*args, cwd=None):
+    r = subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def in_linked_worktree(cwd):
+    gd = git("rev-parse", "--absolute-git-dir", cwd=cwd)
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
+    return bool(gd and common and Path(gd).resolve() != Path(common).resolve())
+
+
+def check_blocked(cfg, paths, allow):
+    if allow:
+        return
+    for p in paths:
+        for pat in cfg.get("blocked_paths", []):
+            if pat and pat in str(p):
+                die(f"{p} matches blocked path '{pat}'. Re-run with --allow-sensitive if this is OK.")
+
+
+def pack(task, files, cfg, tmp):
+    parts = [task.strip(), ""]
+    total = len(task.encode())
+    for f in files:
+        fp = Path(f).expanduser()
+        if not fp.is_file():
+            die(f"--files: {f} is not a file")
+        data = fp.read_text(errors="replace")
+        total += len(data.encode())
+        if total > cfg["max_pack_bytes"]:
+            die(f"packed context over {cfg['max_pack_bytes']} bytes; pass fewer files or let Gemini read them from the workspace")
+        parts += [f"=== FILE: {fp.resolve()} ===", data, f"=== END FILE: {fp.resolve()} ===", ""]
+    (tmp / "TASK.md").write_text("\n".join(parts))
+
+
+def log_run(rec):
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        with RUNS.open("a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def main():
+    argv = sys.argv[1:]
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        sys.exit(0)
+    role, rest = argv[0], argv[1:]
+    if role not in ROLE_PREAMBLE:
+        die(f"unknown role {role}; use ask, review, plan-review or do")
+    tier, model, files, timeout, allow, raw = "default", None, [], None, False, False
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("--tier", "--model", "--files", "--timeout") and i + 1 >= len(rest):
+            die(f"{a} needs a value")
+        if a == "--tier":
+            tier = rest[i + 1]; i += 2
+        elif a == "--deep":
+            tier = "deep"; i += 1
+        elif a == "--model":
+            model = rest[i + 1]; i += 2
+        elif a == "--files":
+            files += [x for x in rest[i + 1].split(",") if x]; i += 2
+        elif a == "--timeout":
+            timeout = rest[i + 1]; i += 2
+        elif a == "--allow-sensitive":
+            allow = True; i += 1
+        elif a == "--raw":
+            raw = True; i += 1
+        else:
+            die(f"unknown option {a}")
+
+    task = sys.stdin.read() if not sys.stdin.isatty() else ""
+    if not task.strip():
+        die("no task on stdin")
+
+    cfg = load_config()
+    cwd = Path.cwd()
+    check_blocked(cfg, [cwd, *files], allow)
+    if role == "do" and not in_linked_worktree(cwd):
+        die("role 'do' only runs inside a linked git worktree (git worktree add ...), never the main checkout")
+
+    agy = find_agy()
+    slug, note = pick_model(agy, cfg, tier, model)
+    if note:
+        print(f"agy-run: {note}", file=sys.stderr)
+
+    tmp = Path(tempfile.mkdtemp(prefix="agy-run-"))
+    try:
+        pack(task, files, cfg, tmp)
+        prompt = (f"{ROLE_PREAMBLE[role]}\n\nYour full task and any attached files are in {tmp / 'TASK.md'}. "
+                  f"Read it completely first. Your working folder is {cwd}; you may read other files there as needed.")
+        cmd = [agy, "-p", prompt, "--output-format", "json", "--model", slug,
+               "--add-dir", str(tmp), "--print-timeout", timeout or cfg["timeout"],
+               "--disable-slash-commands"]
+        if role == "do":
+            cmd += ["--mode", "auto", "--sandbox"]
+        else:
+            cmd += ["--sandbox", "--settings", json.dumps(READ_ONLY_SETTINGS)]
+        t0 = time.time()
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+        dur = round(time.time() - t0, 1)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    try:
+        out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    except Exception:  # noqa: BLE001
+        out = {}
+    status = out.get("status", "NO_JSON")
+    denied = out.get("denied_actions") or []
+    log_run({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "role": role, "model": slug, "cwd": str(cwd),
+             "status": status, "seconds": dur, "usage": out.get("usage"), "denied": denied,
+             "conversation_id": out.get("conversation_id")})
+
+    if raw:
+        print(r.stdout)
+    elif out.get("response"):
+        print(out["response"].rstrip())
+    print(f"agy-run: model={slug} status={status} seconds={dur} conversation={out.get('conversation_id', '')}",
+          file=sys.stderr)
+    if r.stderr.strip():
+        print("agy stderr: " + r.stderr.strip()[-2000:], file=sys.stderr)
+
+    if status != "SUCCESS":
+        print(f"agy-run: FAILED ({out.get('error') or 'see agy stderr'})", file=sys.stderr)
+        sys.exit(1)
+    if not out.get("response", "").strip():
+        print("agy-run: Gemini returned an empty answer (likely a denied tool). Treat as no result, not as 'no findings'.",
+              file=sys.stderr)
+        sys.exit(1)
+    if denied:
+        print(f"agy-run: WARNING Gemini was denied: {json.dumps(denied)}", file=sys.stderr)
+        sys.exit(3)
+
+
+if __name__ == "__main__":
+    main()

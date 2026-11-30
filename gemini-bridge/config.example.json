@@ -1,0 +1,10 @@
+{
+  "tiers": {
+    "default": ["gemini-4-neon-high", "gemini-4-argon-high", "gemini-4-hydrogen-high", "gemini-3.8-flash-high"],
+    "deep": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-hydrogen-xhigh"],
+    "cheap": ["gemini-4-hydrogen-low", "gemini-3.8-flash-low", "gemini-4-hydrogen-medium"]
+  },
+  "blocked_paths": [],
+  "timeout": "10m",
+  "max_pack_bytes": 3000000
+}
