@@ -31,14 +31,14 @@ import time
 from pathlib import Path
 
 HOME = Path.home()
-STATE = HOME / ".claude" / "gemini-bridge"
-CONFIG = STATE / "config.json"
-MODELS_CACHE = STATE / "models.txt"
-RUNS = STATE / "runs.jsonl"
+STATE = HOME / ".claude" / "second-opinion"
+CONFIG = STATE / "gemini.json"
+MODELS_CACHE = STATE / "gemini-models.txt"
+RUNS = STATE / "gemini-runs.jsonl"
 MODELS_TTL = 6 * 3600
 
 DEFAULT_CONFIG = {
-    # First slug the account can use wins. Edit ~/.claude/gemini-bridge/config.json to change.
+    # First slug the account can use wins. Edit ~/.claude/second-opinion/gemini.json to change.
     "tiers": {
         "default": ["gemini-4-neon-high", "gemini-4-argon-high", "gemini-4-hydrogen-high", "gemini-3.8-flash-high"],
         "deep": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-hydrogen-xhigh"],
@@ -125,6 +125,14 @@ def pick_model(agy, cfg, tier, explicit):
             note = None if i == 0 else f"preferred {prefs[0]} not available on this account; using {slug}"
             return slug, note
     die(f"none of the {tier} tier models are available. Available: {', '.join(avail)}")
+
+
+def to_seconds(s):
+    s = str(s).strip().lower()
+    units = {"s": 1, "m": 60, "h": 3600}
+    if s and s[-1] in units:
+        return float(s[:-1]) * units[s[-1]]
+    return float(s)
 
 
 def git(*args, cwd=None):
@@ -229,8 +237,15 @@ def main():
             cmd += ["--mode", "auto", "--sandbox"]
         else:
             cmd += ["--sandbox", "--settings", json.dumps(READ_ONLY_SETTINGS)]
+        limit = to_seconds(timeout or cfg["timeout"])
         t0 = time.time()
-        r = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd,
+                               timeout=(limit + 60) if limit > 0 else None)
+        except subprocess.TimeoutExpired:
+            log_run({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "role": role, "model": slug, "cwd": str(cwd),
+                     "status": "WRAPPER_TIMEOUT", "seconds": round(time.time() - t0, 1)})
+            die(f"agy did not finish within {limit + 60:.0f}s; killed. No result.", 1)
         dur = round(time.time() - t0, 1)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

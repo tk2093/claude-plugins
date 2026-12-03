@@ -1,13 +1,14 @@
 # User-level rules (every project)
 
-## Models: who does what (2026-11-30)
+## Models: who does what (2026-12-03)
+Claude models only for now. Gemini / OpenAI are optional providers in the `second-opinion` plugin, off until Taher has access to their stronger models.
+
 - Opus (main session): lead. Plans, decisions, final edits, risky steps (production data, money, deploys, memory files).
 - Sonnet subagents: implementation and bulk edits. Haiku subagents: search, mechanical reads, relays.
-- Gemini via the `gemini-bridge` plugin (`agy-run`, skills `/gemini-review`, `/gemini-plan-review`, `/gemini-ask`, `/gemini-do`): second opinion from another model family, and 1M-token reads.
-  - Run `/gemini-plan-review` before acting on a plan that touches several files, production data or money.
-  - Run `/gemini-review` on a non-trivial diff before committing in app/code projects.
-  - Use `/gemini-ask` for material too large to load sensibly (whole repo, long docs, big logs).
-  - Gemini never writes in the main checkout; `/gemini-do` uses its own git worktree and I review the diff.
-  - Gemini's findings are input: verify each against the source before reporting or acting. Exit 1 or an empty answer = no result, never "no findings".
+- Reviewer: the `second-opinion` plugin, default provider Claude Opus in a fresh context (`second-opinion:reviewer` agent, read-only).
+  - `/review-plan` before acting on a plan that touches several files, production data or money.
+  - `/review-code` on a non-trivial diff before committing in app/code projects.
+  - `/double-check` before relying on a conclusion or number that is costly to get wrong.
+  - Reviewer findings are input: verify each against the source before reporting or acting. A failed or empty review = no review, never "no findings".
+  - Say which reviewer ran. Provider is set in `~/.claude/second-opinion/config.json` (`claude` | `gemini` | `openai`).
   - All folders are allowed, including employer and client work (Taher, 2026-11-30).
-  - Say which model ran (`model=` in the stderr line). If the account falls back from Neon to a weaker model, mention it.

@@ -5,9 +5,9 @@
   "owner": { "name": "Taher" },
   "plugins": [
     {
-      "name": "gemini-bridge",
-      "description": "Use Google Gemini (Antigravity CLI, agy) as a second model: plan reviews, code reviews, big-context questions, and isolated delegated work in a git worktree.",
-      "source": "./gemini-bridge",
+      "name": "second-opinion",
+      "description": "Independent reviews of plans, code and conclusions. Default reviewer: Claude Opus in a fresh context. Gemini (Antigravity CLI) ready as an optional provider; OpenAI slot for later.",
+      "source": "./second-opinion",
       "category": "productivity"
     }
   ]

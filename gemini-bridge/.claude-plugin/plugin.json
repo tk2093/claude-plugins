@@ -1,6 +1,0 @@
-{
-  "name": "gemini-bridge",
-  "version": "0.1.0",
-  "description": "Use Google Gemini (Antigravity CLI, agy) as a second model: plan reviews, code reviews, big-context questions, and isolated delegated work in a git worktree.",
-  "author": { "name": "Taher" }
-}
