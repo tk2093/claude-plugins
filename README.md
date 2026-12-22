@@ -2,7 +2,7 @@
 
 Taher's personal Claude Code plugin marketplace (`taher-plugins`) and user-level Claude config.
 
-- `second-opinion/` — independent reviews (Opus by default; Gemini and OpenAI as optional providers). See its README.
+- `second-opinion/` — independent reviews (OpenAI through Codex, Claude Opus, or Gemini). See its README.
 - `user/CLAUDE.md` — user-level rules for every project. `~/.claude/CLAUDE.md` is a symlink to it.
 
 New machine:

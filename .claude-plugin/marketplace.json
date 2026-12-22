@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "second-opinion",
-      "description": "Independent reviews of plans, code and conclusions. Default reviewer: Claude Opus in a fresh context. Gemini (Antigravity CLI) ready as an optional provider; OpenAI slot for later.",
+      "description": "Independent reviews of plans, code and conclusions. Reviewer set in config: OpenAI (Codex CLI), Claude Opus in a fresh context, or Gemini (Antigravity CLI).",
       "source": "./second-opinion",
       "category": "productivity"
     }

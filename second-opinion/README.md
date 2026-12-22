@@ -9,7 +9,8 @@ Independent reviews for Claude Code: plans before acting, code before committing
 | `/review-plan` | Review a plan or design; Claude folds valid points in. |
 | `/review-code` | Review a diff, commit, branch, PR or files; Claude triages each finding. |
 | `/double-check` | Check a question, conclusion or number. |
-| `reviewer` agent | Claude Opus, fresh context, Read + read-only Bash (enforced by its instructions). The default reviewer. |
+| `reviewer` agent | Claude Opus, fresh context, Read + read-only Bash (enforced by its instructions). The `claude` provider, and the fallback for the others. |
+| `bin/openai-run` | OpenAI provider through the Codex CLI. |
 | `bin/agy-run` | Gemini provider through Google's Antigravity CLI (`agy`). Ready, not used by default. |
 
 ## Choosing the reviewer
@@ -17,14 +18,14 @@ Independent reviews for Claude Code: plans before acting, code before committing
 `~/.claude/second-opinion/config.json` (copy `config.example.json`):
 
 ```json
-{ "provider": "claude" }
+{ "provider": "openai" }
 ```
 
 | provider | Status | Reviewer |
 |---|---|---|
-| `claude` | default | `second-opinion:reviewer` agent on Opus |
+| `openai` | in use since 2026-12-21 | `openai-run`: GPT-6.3 Astra, high effort |
+| `claude` | ready; used when there is no config file | `second-opinion:reviewer` agent on Opus |
 | `gemini` | ready, needs model access | `agy-run` (see below) |
-| `openai` | slot only | not built yet; skills fall back to claude |
 
 A user can also name a provider per request ("review this with Gemini").
 
@@ -40,15 +41,26 @@ Status 2026-12-03: agy works on a personal Google AI Pro account but only offers
 
 Install agy: `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy` once to sign in.
 
-## Adding OpenAI later
+## OpenAI provider (openai-run)
 
-Add `bin/openai-run` with the same contract as agy-run (task on stdin, `--files`, read-only by default, answer on stdout, exit 1 on any failure), likely wrapping the Codex CLI in non-interactive mode with a read-only sandbox. Then replace the "not set up yet" lines in the three skills.
+Wraps the Codex CLI (`codex exec`), signed in with a ChatGPT account, so reviews use that plan's Codex limits.
+
+- Model and effort: `~/.claude/second-opinion/openai.json` (copy `openai.example.json`). Default `gpt-6.3-astra` at `high`. `codex debug models` lists the models and their effort levels.
+- Always runs in Codex's read-only sandbox and keeps no session file. The files it reads are sent to OpenAI.
+- Any failure exits nonzero (1 no answer, unfinished, or no verdict/status line; 2 bad arguments or config), so "no result" is never read as "no findings". The skills then fall back to the Opus reviewer and say so.
+- Runs log to `~/.claude/second-opinion/openai-runs.jsonl`.
+
+Install: `brew install --cask codex`, then `codex login`.
 
 ## Install on a new machine
 
 ```bash
 claude plugin marketplace add ~/Projects/dev/claude-plugins
 claude plugin install second-opinion@taher-plugins --scope user
+mkdir -p ~/.claude/second-opinion
+cp ~/Projects/dev/claude-plugins/second-opinion/config.example.json ~/.claude/second-opinion/config.json
+cp ~/Projects/dev/claude-plugins/second-opinion/openai.example.json ~/.claude/second-opinion/openai.json
+brew install --cask codex && codex login
 ```
 
 ## Changing the plugin
