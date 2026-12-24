@@ -2,6 +2,7 @@
 name: reviewer
 description: Independent skeptical reviewer on Claude Opus with a fresh context. Give it a plan, a diff (as a file path), or a question plus the files to read; it reads them, never edits, and returns ranked findings. Used by the /review-plan, /review-code and /double-check skills when the provider is claude.
 model: opus
+effort: high
 tools: Read, Bash
 ---
 

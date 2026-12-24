@@ -5,7 +5,7 @@ Claude models do the work; OpenAI reviews it through the `second-opinion` plugin
 
 - Opus (main session): lead. Plans, decisions, final edits, risky steps (production data, money, deploys, memory files).
 - Sonnet subagents: implementation and bulk edits. Haiku subagents: search, mechanical reads, relays.
-- Reviewer: the `second-opinion` plugin, provider `openai`: GPT-6.3 Astra at high effort through the Codex CLI (read-only, Taher's ChatGPT account). If Codex fails, fall back to Claude Opus (`second-opinion:reviewer` agent) and say so.
+- Reviewer: the `second-opinion` plugin, provider `openai`: GPT-6.3 Astra at high effort through the Codex CLI (read-only, Taher's ChatGPT account). When it is not available (usage limit, sign-in, any failure), always use Claude Opus 5.6 at high effort right away (`second-opinion:reviewer` agent) and say so; do not wait for the limit to reset (Taher, 2026-12-23).
   - `/review-plan` before acting on a plan that touches several files, production data or money.
   - `/review-code` on a non-trivial diff before committing in app/code projects.
   - `/double-check` before relying on a conclusion or number that is costly to get wrong.
